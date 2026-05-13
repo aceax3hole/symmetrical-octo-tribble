@@ -24,11 +24,13 @@ pm_merge_config.json
 *_performance_history.json
 pm_merge_state.json
 
-# Excel output files
+# Excel output files (data/generated — not templates)
 *.xlsx
-*.xlsm
 *.xls
 PM_Merge_Output.xlsx
+
+# Allow committed template files
+!docs/assets/*.xlsm
 
 # Logs and temp files
 *.log
