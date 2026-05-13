@@ -1,0 +1,409 @@
+let
+    Source = PowerPlatform.Dataflows(null),
+    Workspaces = Source{[Id="Workspaces"]}[Data],
+    #"YOUR-WORKSPACE-GUID" = Workspaces{[workspaceId="YOUR-WORKSPACE-GUID"]}[Data],
+    #"YOUR-DATAFLOW-GUID" = #"YOUR-WORKSPACE-GUID"{[dataflowId="YOUR-DATAFLOW-GUID"]}[Data],
+    CR_Status_Report_PM_ = #"YOUR-DATAFLOW-GUID"{[entity="CR_Status_Report_PM",version=""]}[Data],
+    
+    // FILTER #1: Remove closed records
+    #"Filter Closed" = Table.SelectRows(CR_Status_Report_PM_, each 
+        [Problem Class] <> "02 CAd, Closed and Invoiced" and 
+        [Problem Class] <> "03 Closed"
+    ),
+    
+    // FILTER: Remove CO items that are CPO Pending
+    #"Filter CO CPO Pending" = Table.SelectRows(#"Filter Closed", each 
+        let
+            EquoteId = try Text.Lower(Text.From([Equote CQT Integration ID Or Quote ID])) otherwise "",
+            IsCO = Text.Length(EquoteId) >= 9 and Text.Middle(EquoteId, 7, 2) = "co",
+            CRStatus = try Text.From([CR Status_Current]) otherwise ""
+        in
+            not (IsCO and Text.Contains(CRStatus, "CPO Pending"))
+    ),
+    
+    // ========================================================================
+    // FILTER DECISION COLUMN
+    // Evaluates Filter #4, Filter #5, and Filter #6 in priority
+    // order. Returns "Keep" or "Remove: <reason>".
+    // To audit: comment out the #"Apply Filter" step below.
+    // ========================================================================
+    #"Add Filter Decision" = Table.AddColumn(#"Filter CO CPO Pending", "Filter Decision", each
+        let
+            TodayDate = Date.From(DateTime.LocalNow()),
+            SevenDaysOut = Date.AddDays(TodayDate, 7),
+            ThirtyDaysOut = Date.AddDays(TodayDate, 30),
+            SixtyDaysOut = Date.AddDays(TodayDate, 60),
+            NinetyDaysOut = Date.AddDays(TodayDate, 90),
+            // CPO cutoff: Monday of the next report week (10 days from report Friday)
+            CPOCutoff = Date.StartOfWeek(Date.AddDays(TodayDate, 14), Day.Monday),
+            
+            // === SHARED VARIABLES ===
+            CRStatus = try Text.From([CR Status_Current]) otherwise "",
+            SubProject = try Text.From([#"Sub-Project"]) otherwise "",
+            PhaseType = try Text.From([Phase Type]) otherwise "",
+            IsCivil = Text.Contains(Text.Lower(PhaseType), "civil"),
+            
+            // Cx dates
+            StartFcst = try Date.From([Cx Start Fcst]) otherwise null,
+            StartActual = try Date.From([Cx Start Date]) otherwise null,
+            CompleteActual = try Date.From([Cx Complete Date]) otherwise null,
+            
+            // PM date inputs
+            SubmittedDate = try Date.From([#"Current Update: eQuote Submitted Date per PM"]) otherwise null,
+            CPOTarget = try Date.From([#"Current Update: CPO Expected Date per PM"]) otherwise null,
+            MSActualTarget = try Date.From([#"Current Update: Date of Latest MS to be actualized per PM"]) otherwise null,
+            CQTApprovalTarget = try Date.From([#"Current Update: PM Review ETA"]) otherwise null,
+            InvoiceTarget = try Date.From([#"Current Update: Invoice ETA per PM"]) otherwise null,
+            CxSFcst = try Date.From([CxS Fcst]) otherwise null,
+            CxCFcst = try Date.From([CxC Fcst]) otherwise null,
+            UpdatedDate = try Date.From([Updated]) otherwise null,
+            
+            // Construction start detection
+            MS1550Date = try Date.From([MS1550]) otherwise null,
+            MS1551Date = try Date.From([MS1551]) otherwise null,
+            CxStarted = MS1550Date <> null or MS1551Date <> null,
+            
+            // PM Review cadence variables (Filter #4)
+            PMReviewTarget = try Date.From([#"Current Update: PM Review ETA"]) otherwise null,
+            TargetDate = if PMReviewTarget <> null then PMReviewTarget else CPOTarget,
+            DaysUntilTarget = if TargetDate <> null then Duration.Days(TargetDate - TodayDate) else 999,
+            DaysSinceUpdate = if UpdatedDate <> null then Duration.Days(TodayDate - UpdatedDate) else 999,
+            ShowPMReview = if Text.Contains(CRStatus, "Review") then
+                (DaysUntilTarget <= 30 or DaysSinceUpdate >= 60)
+            else
+                false,
+            
+            // CA Milestone mapping (Filter #5 and #6)
+            CAMilestone = 
+                if SubProject = "NTM" and IsCivil then "1555"
+                else if SubProject = "NTM" and not IsCivil then "1557"
+                else if SubProject = "ABIO Swap plus 5G Midband" then "1551"
+                else if SubProject = "AHLOB Modernization" then "1559"
+                else if SubProject = "Small Cell Hub" then "2066"
+                else if SubProject = "Small Cell Node" then "1559"
+                else if SubProject = "Lead The Way" then "1555"
+                else if SubProject = "TMO Anchor" then "1555"
+                else if SubProject = "B41 AEHC Swap" then "1555"
+                else if SubProject = "Tiger Team DIY" then "1555"
+                else "1555",
+            
+            MagentaCADateCol = "Magenta MS # " & CAMilestone & " Date",
+            MagentaCADate = try Date.From(Record.Field(_, MagentaCADateCol)) otherwise null,
+            MagentaCAStatusCol = "Magenta MS # " & CAMilestone & " Status",
+            MagentaCAStatus = try Text.From(Record.Field(_, MagentaCAStatusCol)) otherwise "",
+            
+            // Bi-weekly merge date from column header
+            ColumnNames = Table.ColumnNames(#"Filter CO CPO Pending"),
+            PreviousColumnName = List.First(List.Select(ColumnNames, each Text.StartsWith(_, "PM Update Previous (")), null),
+            DateStringFromHeader = if PreviousColumnName <> null then Text.BetweenDelimiters(PreviousColumnName, "(", ")") else null,
+            LastBiWeeklyMergeDate = if DateStringFromHeader <> null then try Date.From(DateStringFromHeader) otherwise null else null,
+            
+            // Previous report presence check
+            PrevMeetingText = try Text.From([#"PM Updates from previous week's meeting"]) otherwise null,
+            WasOnPreviousReport = PrevMeetingText <> null and PrevMeetingText <> "",
+            
+            // Smart tag Updated On parsing
+            PMUpdateCurrent = try Text.From([PM Update Current]) otherwise null,
+            UpdatedOnFromSmartTag = if PMUpdateCurrent <> null and PMUpdateCurrent <> "" then
+                try 
+                    let
+                        UpdatedOnText = Text.BetweenDelimiters(PMUpdateCurrent, "Updated On: ", ";"),
+                        CleanDate = Text.Trim(UpdatedOnText)
+                    in
+                        Date.From(CleanDate)
+                otherwise null
+            else
+                null,
+            
+            DaysSinceLastAppearance = if UpdatedOnFromSmartTag <> null and LastBiWeeklyMergeDate <> null then
+                Duration.Days(LastBiWeeklyMergeDate - UpdatedOnFromSmartTag)
+            else
+                999,
+            BiWeeklyCyclesSinceLastAppearance = Number.RoundDown(DaysSinceLastAppearance / 14),
+            FourCyclesPassed = BiWeeklyCyclesSinceLastAppearance >= 4,
+            
+            // =================================================================
+            // FILTER #4: Cx Start Timeline (90-day window)
+            // =================================================================
+            PassesFilter4 = 
+                ShowPMReview or
+                Text.Contains(CRStatus, "Review") or
+                Text.Contains(CRStatus, "Rejected") or
+                Text.Contains(CRStatus, "cancelled") or
+                Text.Contains(CRStatus, "Check") or
+                CompleteActual <> null or
+                StartActual <> null or
+                SubProject = "Small Cell Hub" or
+                SubProject = "Small Cell Node" or
+                SubProject = "B41 AEHC Swap" or
+                SubProject = "TMO CnI DIY" or
+                StartFcst = null or
+                StartFcst <= NinetyDaysOut,
+            
+            // =================================================================
+            // FILTER #5: Bi-Weekly PM Date Window
+            // =================================================================
+            IsCPOPending = Text.Contains(CRStatus, "CPO Pending"),
+            IsTMOCancelled = Text.Contains(CRStatus, "TMO cancelled CPO line(s)"),
+            IsTMOModify = Text.Contains(CRStatus, "TMO to modify CPO line with the True down value"),
+            IsCPOActionItem = IsCPOPending or IsTMOCancelled or IsTMOModify,
+            IsPMReviewStatus = Text.Contains(CRStatus, "PM Review") or 
+                              Text.Contains(CRStatus, "PD Review") or 
+                              Text.Contains(CRStatus, "National PD Review"),
+            IsMSStatus = Text.Contains(CRStatus, "MS #"),
+            
+            // MS Pending specific
+            MSStatusShouldExclude = 
+                MSActualTarget <> null and
+                MSActualTarget > SevenDaysOut and
+                MagentaCADate <> null and
+                MagentaCADate > ThirtyDaysOut,
+            
+            // PM/PD Review specific
+            ReviewStatusKeyDates = CQTApprovalTarget <> null and CQTApprovalTarget > NinetyDaysOut,
+            
+            // Status-specific exclusion (tracked individually for reasons)
+            F5_StatusExclude_Review = IsPMReviewStatus and ReviewStatusKeyDates and not FourCyclesPassed,
+            F5_StatusExclude_MS = IsMSStatus and MSStatusShouldExclude and not FourCyclesPassed,
+            
+            // Inclusion criteria
+            HasMissingDates = CPOTarget = null or 
+                             MSActualTarget = null or 
+                             CQTApprovalTarget = null or
+                             InvoiceTarget = null or
+                             CxSFcst = null or
+                             CxCFcst = null,
+            
+            HasPastDates = (CPOTarget <> null and CPOTarget < TodayDate) or
+                          (MSActualTarget <> null and MSActualTarget < TodayDate) or
+                          (CQTApprovalTarget <> null and CQTApprovalTarget < TodayDate) or
+                          (InvoiceTarget <> null and InvoiceTarget < TodayDate) or
+                          (CxSFcst <> null and CxSFcst < TodayDate) or
+                          (CxCFcst <> null and CxCFcst < TodayDate),
+            
+            HasNearTermDates = (CPOTarget <> null and CPOTarget < CPOCutoff and CPOTarget >= TodayDate) or
+						  (MSActualTarget <> null and MSActualTarget < CPOCutoff and MSActualTarget >= TodayDate) or
+						  (CQTApprovalTarget <> null and CQTApprovalTarget < CPOCutoff and CQTApprovalTarget >= TodayDate) or
+						  (InvoiceTarget <> null and InvoiceTarget < CPOCutoff and InvoiceTarget >= TodayDate) or
+						  (CxSFcst <> null and CxSFcst < CPOCutoff and CxSFcst >= TodayDate) or
+						  (CxCFcst <> null and CxCFcst < CPOCutoff and CxCFcst >= TodayDate),
+            
+            HasStatusKeyword = Text.Contains(CRStatus, "Rejected") or
+                              Text.Contains(CRStatus, "cancelled") or
+                              Text.Contains(CRStatus, "Check"),
+            
+            AllPopulatedDatesAreFarFuture = 
+				(CPOTarget = null or CPOTarget >= CPOCutoff) and
+				(MSActualTarget = null or MSActualTarget >= CPOCutoff) and
+				(CQTApprovalTarget = null or CQTApprovalTarget >= CPOCutoff) and
+				(InvoiceTarget = null or InvoiceTarget >= CPOCutoff) and
+				(CxSFcst = null or CxSFcst >= CPOCutoff) and
+				(CxCFcst = null or CxCFcst >= CPOCutoff) and
+				(CPOTarget <> null or MSActualTarget <> null or CQTApprovalTarget <> null or 
+				 InvoiceTarget <> null or CxSFcst <> null or CxCFcst <> null),
+            
+            HasInclusionCriteria = HasMissingDates or HasPastDates or HasNearTermDates or HasStatusKeyword or FourCyclesPassed,
+            
+            // No-dates + stale-update 2-cycle exclusion (absolute)
+            // Only applies to CRs that were on the previous report
+            AllPMDatesNull = 
+                SubmittedDate = null and
+                CPOTarget = null and
+                MSActualTarget = null and
+                CQTApprovalTarget = null and
+                InvoiceTarget = null,
+            
+            PMDatesNotUpdatedThisCycle = 
+                LastBiWeeklyMergeDate <> null and
+                (UpdatedDate = null or UpdatedDate < LastBiWeeklyMergeDate),
+            
+            TwoCycleCutoff = if LastBiWeeklyMergeDate <> null then 
+                Date.AddDays(LastBiWeeklyMergeDate, 28) 
+            else null,
+            WithinTwoCycles = TwoCycleCutoff <> null and TodayDate <= TwoCycleCutoff,
+            
+            IsCDEStatus =
+                CRStatus = "CDE will verify and Trigger CA" or
+                CRStatus = "SO Pending" or
+                CRStatus = "CDE will Review and Trigger IA" or
+                CRStatus = "SPO Pending",
+
+            NoDatesStaleExclude = AllPMDatesNull and PMDatesNotUpdatedThisCycle and WithinTwoCycles and WasOnPreviousReport and not IsPMReviewStatus and not IsCDEStatus,
+            
+            // =================================================================
+            // FILTER #6: Magenta Projected CA Milestone (60-day exclusion)
+            // Does NOT apply to CPO action items (CPO Pending, TMO cancelled,
+            // TMO to modify) — these need resolution regardless of CA timeline
+            // =================================================================
+            SiteCompleted = CompleteActual <> null,
+            MagentaProjectedExclude = 
+                not IsCPOActionItem and
+                not IsPMReviewStatus and
+                not SiteCompleted and
+                MagentaCAStatus = "P" and
+                MagentaCADate <> null and
+                MagentaCADate > SixtyDaysOut,
+            
+            // =================================================================
+            // DECISION — first matching exclusion wins, otherwise Keep
+            // =================================================================
+            Decision = 
+                if not PassesFilter4 then "Remove: Cx Start Fcst >90 days (Filter #4)"
+                else if NoDatesStaleExclude then "Remove: No PM dates + stale update (2-cycle defer)"
+                else if F5_StatusExclude_Review then "Remove: PM/PD Review - ETA >90 days (Filter #5)"
+                else if F5_StatusExclude_MS then "Remove: MS Pending - target >7d & Magenta >30d (Filter #5)"
+                else if AllPopulatedDatesAreFarFuture then "Remove: All PM dates >14 days out (Filter #5)"
+                else if not HasInclusionCriteria then "Remove: No inclusion criteria met (Filter #5)"
+                else if MagentaProjectedExclude then "Remove: Magenta projected >60 days (Filter #6)"
+                else "Keep"
+        in
+            Decision,
+        type text
+    ),
+    #"Apply Filter" = Table.SelectRows(#"Add Filter Decision", each [Filter Decision] = "Keep"),
+    #"Added Conditional Column" = Table.AddColumn(#"Apply Filter", "Action Owner Previous Temp", each 
+        let
+            RawAOPrev = try Text.Trim(Text.From([#"Action Owner from previous week's meeting"])) otherwise null,
+            AO_Prev = if RawAOPrev = "" then null else RawAOPrev,
+            
+            RawDir = try Text.Trim(Text.From([Director Assignment])) otherwise null,
+            DirAssign = if RawDir = "" then null else RawDir,
+            
+            RawPM = try Text.Trim(Text.From([PM Assignment])) otherwise null,
+            PMAssign = if RawPM = "" then null else RawPM,
+            
+            RawAO = try Text.Trim(Text.From([Action Owner])) otherwise null,
+            ActionOwner = if RawAO = "" then null else RawAO,
+            
+            Status = try Text.From([CR Status_Current]) otherwise ""
+        in
+            if Text.Contains(Status, "PD Review") then
+                (DirAssign ?? PMAssign ?? ActionOwner)
+            else if Status = "MS # 2045 actual date not updated" then
+                "NPO - Manu Rios/Gladys Shinmoto/Vikram Gajjala "
+            else if AO_Prev <> null then AO_Prev
+            else
+                (PMAssign ?? ActionOwner)
+    ),
+    #"Replaced Action Owner Previous" = Table.RenameColumns(
+        Table.RemoveColumns(#"Added Conditional Column", {"Action Owner from previous week's meeting"}),
+        {{"Action Owner Previous Temp", "Action Owner from previous week's meeting"}}
+    ),
+    // Add empty columns for current meeting fields
+    #"Added Current Meeting Columns" = Table.AddColumn(
+        Table.AddColumn(#"Replaced Action Owner Previous", 
+            "Updates from meeting held this week (current)", 
+            each null, 
+            type text
+        ),
+        "Action Owner from meeting held this week (current)",
+        each null,
+        type text
+    ),
+    
+    // Select and reorder all 101 columns to match target structure
+    #"Reordered Columns" = Table.SelectColumns(#"Added Current Meeting Columns", {
+        "Region",
+        "Market",
+        "Sub-Project",
+        "Customer Site Code",
+        "Quote ID Concatenated",
+        "Quote ID",
+        "ICR ID",
+        "SMP ID",
+        "Phase Type",
+        "Quote Type",
+        "Equote CQT Integration ID Or Quote ID",
+        "Director Assignment",
+        "CQT Supplier",
+        "Item Code",
+        "Item Description",
+        "Rejected Date",
+        "Appealed Date",
+        "Equote No",
+        "eQuote Last Requested",
+        "Initiating Org",
+        "Supplier Price",
+        "Customer Price",
+        "Customer PO",
+        "Customer PO Received",
+        "CR Category",
+        "CPO # on Init Related CR",
+        "Init CPO Value",
+        "COMMENT FIELD",
+        "MS1403",
+        "MS1504",
+        "MS1550",
+        "MS4750",
+        "MS15550",
+        "MS1551",
+        "MS1555",
+        "MS5175",
+        "MS1899",
+        "MS1970",
+        "MS2400",
+        "MS1557",
+        "MS3710",
+        "MS2001",
+        "MS1559",
+        "MS5350",
+        "MS2066",
+        "Magenta MS # 1403 Date",
+        "Magenta MS # 1403 Status",
+        "Magenta MS # 1504 Date",
+        "Magenta MS # 1504 Status",
+        "Magenta MS # 1550 Date",
+        "Magenta MS # 1550 Status",
+        "Magenta MS # 1551 Date",
+        "Magenta MS # 1551 Status",
+        "Magenta MS # 1553 Date",
+        "Magenta MS # 1553 Status",
+        "Magenta MS # 1555 Date",
+        "Magenta MS # 1555 Status",
+        "Magenta MS # 15550 Date",
+        "Magenta MS # 15550 Status",
+        "Magenta MS # 1557 Date",
+        "Magenta MS # 1557 Status",
+        "Magenta MS # 1559 Date",
+        "Magenta MS # 1559 Status",
+        "Magenta MS # 1970 Date",
+        "Magenta MS # 1970 Status",
+        "Magenta MS # 4750 Date",
+        "Magenta MS # 4750 Status",
+        "Magenta MS # 5175 Date",
+        "Magenta MS # 5175 Status",
+        "Magenta MS # 5350 Date",
+        "Magenta MS # 5350 Status",
+        "Cx Status",
+        "CX Complete as per Project",
+        "RO Details",
+        "RO applied date",
+        "Details of CPO Line Cancellations",
+        "Cancelled CPO Line Amount",
+        "CPO Cancellation Date",
+        "Rejection Notes",
+        "Change Management Remarks",
+        "Action Owner",
+        "[S2Q]Submitted Date",
+        "[S2Q]Final Status",
+        "[SW]Contract Creation Date",
+        "[SW]PR Status",
+        "[SW]PO #",
+        "CxS Fcst",
+        "CxC Fcst",
+        "Note",
+        "Updated",
+        "PM Assignment",
+        "PM Updates from previous week's meeting",
+        "Action Owner from previous week's meeting",
+        "CR Status_Current",
+        "Current Update: PM Review ETA",
+        "Current Update: eQuote Submitted Date per PM",
+        "Current Update: CPO Expected Date per PM",
+        "Current Update: Invoice ETA per PM",
+        "Current Update: Date of Latest MS to be actualized per PM",
+        "Updates from meeting held this week (current)",
+        "Action Owner from meeting held this week (current)"
+    })
+in
+    #"Reordered Columns"
