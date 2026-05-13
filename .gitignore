@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.pyo
+*.egg-info/
+.eggs/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec.bak
+
+# User-specific config (contains local machine paths)
+cr_report_config.json
+pm_merge_config.json
+*_performance_history.json
+pm_merge_state.json
+
+# Excel output files
+*.xlsx
+*.xlsm
+*.xls
+PM_Merge_Output.xlsx
+
+# Logs and temp files
+*.log
+*.tmp
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+
+# Nokia internal assets (not for public distribution)
+nokia_logo.png
+*.pptx
+NOKIA_BRANDING_GUIDE.txt

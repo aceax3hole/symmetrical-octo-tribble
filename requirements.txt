@@ -1,0 +1,16 @@
+# GUI-only dependencies (lean build)
+# tkinter is included with Python - no need to install
+
+# For building the executable
+pyinstaller>=6.0.0
+
+# pm_bulk.py dependencies (NOT bundled in EXE - script runs separately)
+# These must be installed on the user's system for pm_bulk.py to work:
+pandas>=2.0.0
+numpy>=1.24.0
+openpyxl>=3.1.0
+requests>=2.31.0
+msal>=1.24.0
+pywin32>=306
+xlrd>=2.0.1
+
