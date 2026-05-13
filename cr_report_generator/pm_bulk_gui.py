@@ -200,38 +200,28 @@ class SetupWizard(tk.Toplevel):
         sync_desc.pack(anchor=tk.W, pady=(1, 5))
 
         # SharePoint folder links
+        # NOTE: URLs below are placeholders. Replace with your organization's
+        # SharePoint site URLs before distributing to your team.
         SP_FOLDERS = [
             (
                 "\U0001f4c1  PM Update Reports",
-                "https://nokianam.sharepoint.com/sites/NationalTMOProgram/Shared%20Documents/Forms/AllItems.aspx"
-                "?id=%2Fsites%2FNationalTMOProgram%2FShared%20Documents%2F11%2E%20Change%20Management%2FPM%20Update%20Reports"
-                "&viewid=fe134c3e%2D4a49%2D4722%2D89b9%2D1dc78d9c9904"
-                "&csf=1&ovuser=5d471751%2D9675%2D428d%2D917b%2D70f44f9630b0%2Cchristopher%2E1%2Ejustin%40nokia%2Ecom"
-                "&OR=Teams%2DHL&CT=1747066506294"
-                "&clickparams=eyJBcHBOYW1lIjoiVGVhbXMtRGVza3RvcCIsIkFwcFZlcnNpb24iOiI0OS8yNTA0MTcxOTMwOSIsIkhhc0ZlZGVyYXRlZFVzZXIiOmZhbHNlfQ%3D%3D"
-                "&CID=43779da1%2D5030%2D8000%2Dbfa3%2Da48343a7c7f1&cidOR=SPO"
-                "&FolderCTID=0x0120003E7F5846BAB99B43A02F042E5667C494"
+                "https://your-org.sharepoint.com/sites/YourSite/Shared%20Documents/Forms/AllItems.aspx"
+                "?id=%2Fsites%2FYourSite%2FShared%20Documents%2FChange%20Management%2FPM%20Update%20Reports"
             ),
             (
                 "\U0001f4c1  PM Contacts",
-                "https://nokianam.sharepoint.com/sites/NationalTMOProgram/Shared%20Documents/Forms/AllItems.aspx"
-                "?id=%2Fsites%2FNationalTMOProgram%2FShared%20Documents%2F11%2E%20Change%20Management%2FPM%20Contacts%20List"
-                "&viewid=fe134c3e%2D4a49%2D4722%2D89b9%2D1dc78d9c9904"
-                "&csf=1&ovuser=5d471751%2D9675%2D428d%2D917b%2D70f44f9630b0%2Cchristopher%2E1%2Ejustin%40nokia%2Ecom"
-                "&OR=Teams%2DHL&CT=1747066506294"
-                "&clickparams=eyJBcHBOYW1lIjoiVGVhbXMtRGVza3RvcCIsIkFwcFZlcnNpb24iOiI0OS8yNTA0MTcxOTMwOSIsIkhhc0ZlZGVyYXRlZFVzZXIiOmZhbHNlfQ%3D%3D"
-                "&CID=43779da1%2D5030%2D8000%2Dbfa3%2Da48343a7c7f1&cidOR=SPO"
-                "&FolderCTID=0x0120003E7F5846BAB99B43A02F042E5667C494"
+                "https://your-org.sharepoint.com/sites/YourSite/Shared%20Documents/Forms/AllItems.aspx"
+                "?id=%2Fsites%2FYourSite%2FShared%20Documents%2FChange%20Management%2FPM%20Contacts%20List"
             ),
             (
                 "\U0001f4c1  Custom Data for Reporting",
-                "https://nokianam.sharepoint.com/sites/NationalTMOProgram/Shared%20Documents/Forms/AllItems.aspx"
-                "?FolderCTID=0x0120003E7F5846BAB99B43A02F042E5667C494"
-                "&id=%2Fsites%2FNationalTMOProgram%2FShared%20Documents%2F05%2E1%2E%20%20Reporting%2FCustom%20data%20for%20reporting%20purposes"
+                "https://your-org.sharepoint.com/sites/YourSite/Shared%20Documents/Forms/AllItems.aspx"
+                "?id=%2Fsites%2FYourSite%2FShared%20Documents%2FReporting%2FCustom%20Data"
             ),
             (
                 "\U0001f4c1  All Years Archive",
-                "https://nokianam.sharepoint.com/sites/namcrt-mobile/Dashboards/Forms/AllItems.aspx"
+                "https://your-org.sharepoint.com/sites/YourSite/Shared%20Documents/Forms/AllItems.aspx"
+                "?id=%2Fsites%2FYourSite%2FShared%20Documents%2FAll%20Years%20Archive"
             ),
         ]
 
